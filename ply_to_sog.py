@@ -12,6 +12,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -210,6 +211,11 @@ def node_executable() -> str:
     return node
 
 
+# Dawn/Vulkan can crash while tearing down once the work is finished; the output is complete if the final "done in" line printed.
+NATIVE_CRASH = {signal.SIGSEGV, signal.SIGABRT, signal.SIGILL}
+DONE_LINE = re.compile(r"^done in [\dhms. ]+(\[.*\])?$")
+
+
 def run_cli(args: list[str]) -> str:
     """Run splat-transform and return its combined output."""
     if not CLI.exists():
@@ -222,10 +228,15 @@ def run_cli(args: list[str]) -> str:
         encoding="utf-8",
         errors="replace",
     )
-    if result.returncode != 0:
-        tail = "\n".join(result.stdout.split("\n")[-15:])
-        raise RuntimeError(f"splat-transform exited with {result.returncode}\n{tail}")
-    return result.stdout
+    if result.returncode == 0:
+        return result.stdout
+    sig = signal.Signals(-result.returncode) if result.returncode < 0 else None
+    lines = result.stdout.rstrip().split("\n")
+    if sig in NATIVE_CRASH and DONE_LINE.match(lines[-1].strip()):
+        sys.stderr.write(f"   warn splat-transform crashed with {sig.name} after finishing; output kept\n")
+        return result.stdout
+    how = f"was killed by {sig.name}" if sig else f"exited with {result.returncode}"
+    raise RuntimeError(f"splat-transform {how}\n" + "\n".join(lines[-15:]))
 
 
 def extract_json(text: str) -> Any:

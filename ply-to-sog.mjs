@@ -156,6 +156,10 @@ function parseArgs(argv) {
     return opts;
 }
 
+/** Dawn/Vulkan can crash while tearing down once the work is finished; the output is complete if the final "done in" line printed. */
+const NATIVE_CRASH = new Set(['SIGSEGV', 'SIGABRT', 'SIGILL', 'SIGBUS']);
+const finishedBeforeCrash = (text) => /^done in [\dhms. ]+(\[.*\])?$/.test(text.trimEnd().split('\n').pop().trim());
+
 /** Run splat-transform and resolve with its combined output. */
 function runCli(args, { echo = false } = {}) {
     return new Promise((resolvePromise, reject) => {
@@ -170,9 +174,16 @@ function runCli(args, { echo = false } = {}) {
         child.stdout.on('data', onData);
         child.stderr.on('data', onData);
         child.on('error', reject);
-        child.on('close', (code) => {
-            if (code === 0) resolvePromise(text);
-            else reject(new Error(`splat-transform exited with ${code}\n${text.split('\n').slice(-15).join('\n')}`));
+        child.on('close', (code, signal) => {
+            if (code === 0) {
+                resolvePromise(text);
+            } else if (NATIVE_CRASH.has(signal) && finishedBeforeCrash(text)) {
+                process.stderr.write(`   warn splat-transform crashed with ${signal} after finishing; output kept\n`);
+                resolvePromise(text);
+            } else {
+                const how = signal ? `was killed by ${signal}` : `exited with ${code}`;
+                reject(new Error(`splat-transform ${how}\n${text.split('\n').slice(-15).join('\n')}`));
+            }
         });
     });
 }

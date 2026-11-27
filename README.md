@@ -73,13 +73,15 @@ node ply-to-sog.mjs /data-root/3dgs --format auto --beside --verify-only
 | `--overwrite` | 已有输出也重新转换 |
 | `--verify-only` | 只验证；输出不存在会报错 |
 | `--gpu <n\|cpu>` | SOG 压缩用的 GPU 序号，`cpu` 不用 GPU，默认自动 |
-| `--sh-color-error <n>` | SH 调色板颜色误差目标（8 位色阶） |
-| `--sh-palette-size <n>` | 固定 SH 调色板大小，优先于上一项 |
-| `--sh-iterations <n>` | 设置调色板大小时的 k-means 迭代次数 |
-| `--filter-harmonics <n>` | 丢弃 n 阶以上 SH（有损，默认关） |
-| `--webp-effort <0-9>` | 无损 WebP 压缩力度，越高越小越慢 |
-| `--max-workers <n>` | 编码线程数，0 为单线程；调小可降低峰值内存 |
+| `--sh-color-error <n>` | SH 调色板颜色误差目标（8 位色阶）。默认 5；取满足该误差的最小调色板，最多 262144 项 |
+| `--sh-palette-size <n>` | 固定 SH 调色板大小，优先于上一项。默认不固定，由 `--sh-color-error` 决定大小 |
+| `--sh-iterations <n>` | 设置调色板大小时的 k-means 迭代次数。默认 10，仅在设置 `--sh-palette-size` 时生效 |
+| `--filter-harmonics <n>` | 丢弃 n 阶以上 SH（有损）。默认关，保留全部 SH |
+| `--webp-effort <0-9>` | 无损 WebP 压缩力度，越高越小越慢。默认用 libwebp 自身的无损默认值 |
+| `--max-workers <n>` | 编码线程数，0 为单线程；调小可降低峰值内存。默认 4 |
 | `--verbose` | 把 `--verbose` 传给 splat-transform |
+
+上面 SH 和 WebP、线程相关选项的默认值来自 splat-transform 3.12.0；本工具只在显式传入这些选项时才转发，没传就用它自己的默认值。
 
 **验证**
 
