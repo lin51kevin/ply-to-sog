@@ -52,6 +52,7 @@ Options:
   --webp-effort <0-9>     Lossless WebP effort (higher = smaller, slower)
   --max-workers <n>       Encoder worker threads (0 = inline); fewer lowers peak memory
   --verbose               Pass --verbose to splat-transform
+  --skip-stats            Skip the per-column drift comparison (reads both files in full); count, SH bands and model are still checked
   --max-drift <x>         Max mean drift of non-SH, non-rotation columns, as a fraction of stdDev (default: 0.02)
   --max-sh-levels <n>     Max mean drift of f_rest_* columns in 8-bit colour levels (default: 2)
   --render-check          Render PLY and SOG from fixed cameras and compare (PSNR; needs numpy and Pillow)
@@ -97,6 +98,7 @@ class Options:
     verbose: bool = False
     max_drift: float = 0.02
     max_sh_levels: float = 2
+    skip_stats: bool = False
     render_check: bool = False
     render_max_m: float = 20
     render_radius: float = 40
@@ -164,6 +166,7 @@ FLAG_OPTIONS = {
     "--overwrite": "overwrite",
     "--beside": "beside",
     "--verify-only": "verify_only",
+    "--skip-stats": "skip_stats",
     "--render-check": "render_check",
     "--keep-renders": "keep_renders",
     "--verbose": "verbose",
@@ -193,6 +196,8 @@ def parse_args(argv: list[str]) -> Options:
             raise UsageError(f"Unknown option {arg}\n\n{HELP}")
     if not opts.inputs:
         raise UsageError(f"No input given\n\n{HELP}")
+    if opts.skip_stats and opts.render_check:
+        raise UsageError("--skip-stats cannot be combined with --render-check")
     if opts.report is None:
         opts.report = opts.out / "report.json"
     return opts
@@ -450,8 +455,18 @@ def process_one(opts: Options, input_path: Path) -> dict:
     def note(msg: str) -> None:
         row["checks"].append(f"ok   {msg}")
 
+    timings: dict[str, float] = {}
+    row["timings"] = timings
+
+    def timed(name: str, fn: Callable[[], Any]) -> Any:
+        started = time.monotonic()
+        try:
+            return fn()
+        finally:
+            timings[name] = round1(time.monotonic() - started)
+
     in_size = input_path.stat().st_size
-    in_info = info(input_path)
+    in_info = timed("info", lambda: info(input_path))
     fmt_name = resolve_format(opts, in_info["numGaussians"])
     output = output_path(opts, fmt_name, input_path, stem)
     row.update(
@@ -480,6 +495,7 @@ def process_one(opts: Options, input_path: Path) -> dict:
             if level_dir is not None:
                 shutil.rmtree(level_dir, ignore_errors=True)
         row["convertSeconds"] = round1(time.monotonic() - started)
+        timings["convert"] = row["convertSeconds"]
     elif not exists:
         raise RuntimeError(f"{output} does not exist (--verify-only)")
 
@@ -487,7 +503,7 @@ def process_one(opts: Options, input_path: Path) -> dict:
     row["outputBytes"] = out_size
     row["ratio"] = round1(in_size / out_size)
 
-    out_info = info(output)
+    out_info = timed("info-out", lambda: info(output))
     expected_bands = (
         min(in_info["shBands"], int(opts.filter_harmonics)) if opts.filter_harmonics is not None else in_info["shBands"]
     )
@@ -512,20 +528,25 @@ def process_one(opts: Options, input_path: Path) -> dict:
             note(f"{lod_meta['lodLevels']} LOD levels{detail}")
         row["lodCounts"] = lod_meta.get("counts")
 
-    s_in = stats(input_path)
-    s_out = stats(output)
-    worst = compare_stats(s_in, s_out)
-    row["worstDrift"] = worst
-    for group, limit, unit in (("core", opts.max_drift, " (x stdDev)"), ("sh", opts.max_sh_levels, " colour levels")):
-        w = worst[group]
-        if not w["column"]:
-            continue
-        if w["drift"] > limit:
-            fail(f"{group} drift {w['drift']:.4f}{unit} on {w['column']} > {fmt_limit(limit)}")
-        else:
-            note(f"{group} drift {w['drift']:.5f}{unit} ({w['column']}) <= {fmt_limit(limit)}")
+    s_in: Optional[dict] = None
+    if opts.skip_stats:
+        note("drift comparison skipped (--skip-stats)")
+    else:
+        s_in = timed("stats-in", lambda: stats(input_path))
+        s_out = timed("stats-out", lambda: stats(output))
+        worst = compare_stats(s_in, s_out)
+        row["worstDrift"] = worst
+        for group, limit, unit in (("core", opts.max_drift, " (x stdDev)"), ("sh", opts.max_sh_levels, " colour levels")):
+            w = worst[group]
+            if not w["column"]:
+                continue
+            if w["drift"] > limit:
+                fail(f"{group} drift {w['drift']:.4f}{unit} on {w['column']} > {fmt_limit(limit)}")
+            else:
+                note(f"{group} drift {w['drift']:.5f}{unit} ({w['column']}) <= {fmt_limit(limit)}")
 
     if opts.render_check:
+        assert s_in is not None
         big = in_info["numGaussians"] / 1e6 > opts.render_max_m
         columns = s_in["stats"][0]["columns"]
         ix = columns.index("x")
@@ -583,6 +604,9 @@ def main() -> int:
             seconds = f", {row['convertSeconds']}s" if row.get("convertSeconds") else ""
             peak = f", {row['peak']}" if row.get("peak") else ""
             sys.stdout.write(f"   {gb(row['inputBytes'])} -> {gb(row['outputBytes'])} (x{row['ratio']:g}){seconds}{peak}\n")
+            phases = ", ".join(f"{k} {v}s" for k, v in row.get("timings", {}).items())
+            if phases:
+                sys.stdout.write(f"   phases: {phases}\n")
             for check in row["checks"]:
                 sys.stdout.write(f"   {check}\n")
         except (RuntimeError, OSError, ValueError, KeyError) as err:

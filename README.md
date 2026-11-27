@@ -31,6 +31,15 @@ node ply-to-sog.mjs /data-root/3dgs --format auto --beside --verify-only
 
 `yarn convert <参数>` 等价于 `node ply-to-sog.mjs`。目录输入会递归查找 `*.ply`，跳过 `road_mesh*.ply` 和小于 100 MB 的文件（`--min-mb` 可调），按顺序逐个处理。
 
+**按大小自动选格式**：`auto-convert.sh` 对每个 PLY 判断大小，大于 3 GiB 用 `--format lod --lod-levels 2`，否则用 `--format streamed`。`--` 之前是文件或目录，之后的选项原样传给 ply-to-sog（不能再带 `--format` / `--lod-levels`）。两种格式各调用一次，报告分别写成 `<report>-lod.json` 和 `<report>-streamed.json`。Linux / macOS 直接运行，Windows 用 git-bash；打包后的目录里自带此脚本，会优先用同目录的启动器和 `runtime/` 里的 node。
+
+输出固定写在每个 PLY 旁边（等同 `--beside`）。某一批转换并验证全部通过后，脚本把 `<PLY 目录>/sog` 打成同目录的 `<PLY 文件名>.sog`（不压缩的 ZIP，里面是 `lod-meta.json` 和分块目录），再删除 `sog` 目录。打包失败或该批有失败时保留 `sog` 目录。已存在 `<PLY 文件名>.sog` 的 PLY 会跳过，要重做加 `--overwrite`；不想打包用 `--no-pack`，带 `--verify-only` 时也不打包。
+
+```bash
+./auto-convert.sh /data-root/3dgs
+./auto-convert.sh a.ply b.ply --no-pack -- --out ./out --gpu cpu
+```
+
 ## 3. 输出格式怎么选
 
 | `--format` | 输出 | 适用 |
@@ -76,6 +85,7 @@ node ply-to-sog.mjs /data-root/3dgs --format auto --beside --verify-only
 
 | 选项 | 说明 |
 | --- | --- |
+| `--skip-stats` | 跳过均值漂移比较（它要完整读取 PLY 和输出各一遍，大文件很耗时）；点数、SH 阶数、model 仍会检查；不能与 `--render-check` 同用 |
 | `--max-drift <x>` | 核心属性均值漂移上限（以列标准差为单位），默认 0.02 |
 | `--max-sh-levels <n>` | `f_rest_*` 均值漂移上限（8 位色阶），默认 2 |
 | `--render-check` | 固定相机渲染 PLY 与 SOG 并比较 PSNR |
@@ -126,6 +136,7 @@ JSON 报告每个场景一项：路径、格式、点数、大小与压缩比、
 | --- | --- |
 | `WebP lossless encode failed` | 点数太大，改用 `--format auto` 或 `streamed` |
 | 峰值内存很高 | `--max-workers` 调小；大场景用 `streamed` |
+| 转换太慢 | 看 `phases:` 行定位耗时。耗时主要在 `convert` 里的 SH 调色板 k-means（GPU），调大 `--sh-color-error` 可大幅提速，但 SH 误差变大；`--max-workers` 提高对速度几乎没有帮助 |
 | `stdout is not a tty`（git-bash） | 用 `command node ply-to-sog.mjs ...` |
 | `... does not exist (--verify-only)` | 输出还没生成，去掉 `--verify-only` |
 | `No PLY files found` | 检查 `--min-mb` 和文件名（`road_mesh*` 会被跳过） |

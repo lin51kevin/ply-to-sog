@@ -37,6 +37,7 @@ Options:
   --webp-effort <0-9>     Lossless WebP effort (higher = smaller, slower)
   --max-workers <n>       Encoder worker threads (0 = inline); fewer lowers peak memory
   --verbose               Pass --verbose to splat-transform
+  --skip-stats            Skip the per-column drift comparison (reads both files in full); count, SH bands and model are still checked
   --max-drift <x>         Max mean drift of non-SH, non-rotation columns, as a fraction of stdDev (default: 0.02)
   --max-sh-levels <n>     Max mean drift of f_rest_* columns in 8-bit colour levels (default: 2)
   --render-check          Render PLY and SOG from fixed cameras and compare (PSNR)
@@ -73,6 +74,7 @@ function parseArgs(argv) {
         verbose: false,
         maxDrift: 0.02,
         maxShLevels: 2,
+        skipStats: false,
         renderCheck: false,
         renderMaxM: 20,
         renderRadius: 40,
@@ -141,6 +143,7 @@ function parseArgs(argv) {
             case '--overwrite': opts.overwrite = true; break;
             case '--beside': opts.beside = true; break;
             case '--verify-only': opts.verifyOnly = true; break;
+            case '--skip-stats': opts.skipStats = true; break;
             case '--render-check': opts.renderCheck = true; break;
             case '--keep-renders': opts.keepRenders = true; break;
             case '--verbose': opts.verbose = true; break;
@@ -148,6 +151,7 @@ function parseArgs(argv) {
         }
     }
     if (opts.inputs.length === 0) throw new Error(`No input given\n\n${HELP}`);
+    if (opts.skipStats && opts.renderCheck) throw new Error('--skip-stats cannot be combined with --render-check');
     opts.report ??= join(opts.out, 'report.json');
     return opts;
 }
@@ -381,9 +385,18 @@ async function processOne(opts, input) {
         row.checks.push(`FAIL ${msg}`);
     };
     const note = (msg) => row.checks.push(`ok   ${msg}`);
+    row.timings = {};
+    const timed = async (name, fn) => {
+        const t0 = Date.now();
+        try {
+            return await fn();
+        } finally {
+            row.timings[name] = Math.round((Date.now() - t0) / 100) / 10;
+        }
+    };
 
     const inSize = (await stat(input)).size;
-    const inInfo = await info(input);
+    const inInfo = await timed('info', () => info(input));
     const format = resolveFormat(opts, inInfo.numGaussians);
     const output = outputPath(opts, format, input, stem);
     row.format = format;
@@ -415,6 +428,7 @@ async function processOne(opts, input) {
             if (levelDir) await rm(levelDir, { recursive: true, force: true });
         }
         row.convertSeconds = Math.round((Date.now() - t0) / 100) / 10;
+        row.timings.convert = row.convertSeconds;
     } else if (!exists) {
         throw new Error(`${output} does not exist (--verify-only)`);
     }
@@ -423,7 +437,7 @@ async function processOne(opts, input) {
     row.outputBytes = outSize;
     row.ratio = Math.round((inSize / outSize) * 10) / 10;
 
-    const outInfo = await info(output);
+    const outInfo = await timed('info-out', () => info(output));
     const expectedBands = opts.filterHarmonics !== undefined ? Math.min(inInfo.shBands, Number(opts.filterHarmonics)) : inInfo.shBands;
     if (outInfo.numGaussians !== inInfo.numGaussians) {
         fail(`count ${inInfo.numGaussians} -> ${outInfo.numGaussians}`);
@@ -441,14 +455,20 @@ async function processOne(opts, input) {
         row.lodCounts = lodMeta.counts;
     }
 
-    const [sIn, sOut] = await Promise.all([stats(input), stats(output)]);
-    const worst = compareStats(sIn, sOut);
-    row.worstDrift = worst;
-    for (const [group, limit, unit] of [['core', opts.maxDrift, ' (x stdDev)'], ['sh', opts.maxShLevels, ' colour levels']]) {
-        const w = worst[group];
-        if (!w.column) continue;
-        if (w.drift > limit) fail(`${group} drift ${w.drift.toFixed(4)}${unit} on ${w.column} > ${limit}`);
-        else note(`${group} drift ${w.drift.toFixed(5)}${unit} (${w.column}) <= ${limit}`);
+    let sIn = null;
+    if (opts.skipStats) {
+        note('drift comparison skipped (--skip-stats)');
+    } else {
+        let sOut;
+        [sIn, sOut] = await timed('stats', () => Promise.all([stats(input), stats(output)]));
+        const worst = compareStats(sIn, sOut);
+        row.worstDrift = worst;
+        for (const [group, limit, unit] of [['core', opts.maxDrift, ' (x stdDev)'], ['sh', opts.maxShLevels, ' colour levels']]) {
+            const w = worst[group];
+            if (!w.column) continue;
+            if (w.drift > limit) fail(`${group} drift ${w.drift.toFixed(4)}${unit} on ${w.column} > ${limit}`);
+            else note(`${group} drift ${w.drift.toFixed(5)}${unit} (${w.column}) <= ${limit}`);
+        }
     }
 
     if (opts.renderCheck) {
@@ -488,6 +508,8 @@ async function main() {
                 `   ${gb(row.inputBytes)} -> ${gb(row.outputBytes)} (x${row.ratio})` +
                 `${row.convertSeconds ? `, ${row.convertSeconds}s` : ''}${row.peak ? `, ${row.peak}` : ''}\n`,
             );
+            const phases = Object.entries(row.timings ?? {}).map(([k, v]) => `${k} ${v}s`);
+            if (phases.length) process.stdout.write(`   phases: ${phases.join(', ')}\n`);
             for (const c of row.checks) process.stdout.write(`   ${c}\n`);
         } catch (err) {
             rows.push({ input: file, ok: false, checks: [`FAIL ${err.message}`] });

@@ -3,7 +3,7 @@
 // Usage: node scripts/build.mjs [--platform win32-x64|linux-x64|all] [--with-render-check] [--no-archive] [--node <path>]
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeTarGz } from './tar-gz.mjs';
@@ -55,6 +55,20 @@ function run(cmd, cmdArgs, opts = {}) {
 
 const exists = (path) => stat(path).then(() => true, () => false);
 
+/** Empties `dir`; a directory some process uses as its cwd cannot be removed on Windows, so it is kept (still emptied). */
+async function resetDir(dir) {
+    try {
+        await rm(dir, { recursive: true, force: true });
+    } catch (err) {
+        if (err.code !== 'EBUSY' && err.code !== 'EPERM') throw err;
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+            const path = join(dir, entry.name);
+            if (entry.isDirectory()) await resetDir(path);
+            else await rm(path, { force: true });
+        }
+    }
+}
+
 /** Official Node release for `platform` matching the running Node version, checked against nodejs.org's SHASUMS256. */
 async function downloadNode(platform) {
     const base = `https://nodejs.org/dist/${process.version}`;
@@ -100,14 +114,16 @@ async function build(platform) {
     const nodeSrc = await nodeFor(platform);
     if (!(await exists(nodeSrc))) throw new Error(`node binary not found: ${nodeSrc}`);
 
-    await rm(bundleParent, { recursive: true, force: true });
+    await resetDir(bundleParent);
     await mkdir(join(bundle, 'runtime'), { recursive: true });
     await mkdir(join(bundle, 'app'), { recursive: true });
 
     await cp(nodeSrc, join(bundle, 'runtime', target.node));
     await cp(join(ROOT, 'ply-to-sog.mjs'), join(bundle, 'app', 'ply-to-sog.mjs'));
+    await cp(join(ROOT, 'zip-dir.mjs'), join(bundle, 'app', 'zip-dir.mjs'));
     await cp(join(ROOT, 'package.json'), join(bundle, 'app', 'package.json'));
     await cp(join(ROOT, 'README.md'), join(bundle, 'README.md'));
+    await cp(join(ROOT, 'auto-convert.sh'), join(bundle, 'auto-convert.sh'));
     await cp(join(ROOT, 'node_modules'), join(bundle, 'app', 'node_modules'), {
         recursive: true,
         filter: (src) => !skipModule(src, platform),
@@ -124,8 +140,8 @@ async function build(platform) {
         if (target.archive.endsWith('.zip')) {
             run(sysTar(), ['-a', '-c', '-f', archive, '-C', bundleParent, 'ply-to-sog']);
         } else {
-            // Dawn's .node files are dlopen'ed and need no exec bit; only the two executables do.
-            const executables = new Set([target.launcher, `runtime/${target.node}`]);
+            // Dawn's .node files are dlopen'ed and need no exec bit; only the executables and the entry script do.
+            const executables = new Set([target.launcher, `runtime/${target.node}`, 'auto-convert.sh']);
             await writeTarGz(archive, bundle, 'ply-to-sog', (rel) => executables.has(rel));
         }
         console.log(`archive: ${archive}`);
