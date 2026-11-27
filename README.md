@@ -31,9 +31,9 @@ node ply-to-sog.mjs /data-root/3dgs --format auto --beside --verify-only
 
 `yarn convert <参数>` 等价于 `node ply-to-sog.mjs`。目录输入会递归查找 `*.ply`，跳过 `road_mesh*.ply` 和小于 100 MB 的文件（`--min-mb` 可调），按顺序逐个处理。
 
-**按大小自动选格式**：`auto-convert.sh` 对每个 PLY 判断大小，大于 3 GiB 用 `--format lod --lod-levels 2`，否则用 `--format streamed`。`--` 之前是文件或目录，之后的选项原样传给 ply-to-sog（不能再带 `--format` / `--lod-levels`）。两种格式各调用一次，报告分别写成 `<report>-lod.json` 和 `<report>-streamed.json`。Linux / macOS 直接运行，Windows 用 git-bash；打包后的目录里自带此脚本，会优先用同目录的启动器和 `runtime/` 里的 node。
+**按大小自动选格式**：`auto-convert.sh` 对每个 PLY 判断大小，大于 3 GiB 用 `--format lod --lod-levels 2`，否则用 `--format streamed`。`--` 之前是文件或目录，之后的选项原样传给 ply-to-sog（不能再带 `--format` / `--lod-levels`）。Linux / macOS 直接运行，Windows 用 git-bash；打包后的目录里自带此脚本，会优先用同目录的启动器和 `runtime/` 里的 node。
 
-输出固定写在每个 PLY 旁边（等同 `--beside`）。某一批转换并验证全部通过后，脚本把 `<PLY 目录>/sog` 打成同目录的 `<PLY 文件名>.sog`（不压缩的 ZIP，里面是 `lod-meta.json` 和分块目录），再删除 `sog` 目录。打包失败或该批有失败时保留 `sog` 目录。已存在 `<PLY 文件名>.sog` 的 PLY 会跳过，要重做加 `--overwrite`；不想打包用 `--no-pack`，带 `--verify-only` 时也不打包。
+输出固定写在每个 PLY 旁边（等同 `--beside`）。文件逐个处理：一个 PLY 转换并验证通过后，立刻把 `<PLY 目录>/sog` 打成同目录的 `<PLY 文件名>.sog`（不压缩的 ZIP，里面是 `lod-meta.json` 和分块目录），再删除 `sog` 目录。某个文件失败只记录并继续处理下一个，最后列出失败文件，退出码非 0；打包失败时保留该文件的 `sog` 目录。已存在 `<PLY 文件名>.sog` 的 PLY 会跳过，所以中断后直接重跑即可续做；要重做加 `--overwrite`。打包前如果 PLY 旁已有 `sog` 目录（可能是上次中断留下的不完整输出），会先删掉再重新转换。不想打包用 `--no-pack`，带 `--verify-only` 时也不打包。所有文件的结果合并写成一份报告（默认 `<out>/report.json`，每次运行覆盖上一次）。
 
 ```bash
 ./auto-convert.sh /data-root/3dgs
